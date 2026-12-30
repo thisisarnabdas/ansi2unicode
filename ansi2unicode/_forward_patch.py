@@ -25,7 +25,7 @@ The real fix is two table entries in the forward converter
 reordering and reph attachment (ভর্ৎসনা ``fr©mbv``) work natively.
 
 This module is the stopgap wrapper for use until that table fix
-lands in the merged converter library: it substitutes private-use
+lands in the merged ansi2unicode library: it substitutes private-use
 placeholders for ``p``/``r`` before calling the existing forward
 ``convert_text`` and restores ঢ়/ৎ afterwards.  One ordering detail:
 a pre-base sign code (ি ``w``, ে ``†``/``‡``, ৈ ``ˆ``/``‰``)
@@ -113,7 +113,7 @@ def convert_text_fixed(text: str, *, keep_latin=(), _convert=None) -> str:
 
     ``_convert`` is the existing forward ``convert_text``; when
     omitted it is imported from the installed/read-only ``converter``
-    package.  In the merged converter library, fix the table entries
+    package.  In the merged ansi2unicode library, fix the table entries
     (``TABLE_FIX``) and drop this wrapper.
     """
     if not text:
