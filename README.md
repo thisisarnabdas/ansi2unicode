@@ -62,7 +62,6 @@ Run `ansi2unicode --help` for all options. Use `--font-dir DIR` or `ANSI2UNICODE
 
 - Bundled Noto Serif Bengali W94 fonts are under the SIL Open Font License 1.1.
 - Grammar notes are in [GRAMMAR.md](GRAMMAR.md).
-- Version starts at 1.0 and advances by one step per code change: `1.0 -> 1.1 ... -> 1.9 -> 2.0`. Run `python scripts/bump_version.py` before committing a code change.
-- Docs-only changes do not trigger GitHub CI.
+
 
 License: AGPL-3.0-or-later. Copyright (C) 2026 Arnab Das.
