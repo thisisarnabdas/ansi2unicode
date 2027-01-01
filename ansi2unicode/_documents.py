@@ -307,21 +307,25 @@ def _docx_parts(src):
         return {name: archive.read(name) for name in archive.namelist()}
 
 
-def _read_docx(src, keep_latin, scale=0.9):
+def _read_docx(src, keep_latin, scale=0.9, *, parts=None):
     from . import docxrender
-    parts = _docx_parts(src)
+    if parts is None:
+        parts = _docx_parts(src)
     if "word/document.xml" not in parts:
         raise ValueError("not a Word .docx file (no word/document.xml)")
+    roots = {}
     if not _is_already_unicode_docx(parts):
         # Read the document as the in-place Word conversion would
         # write it (split runs merged, Classic ANSI runs converted and
         # scaled), so exporting the original and exporting the
         # converted .docx give the same ODT / PDF output.
-        parts = _converted_parts(parts, scale, keep_latin)
+        parts = _converted_parts(parts, scale, keep_latin, roots=roots)
+    else:
+        roots = None
     doc = Document(source="docx")
     with tempfile.TemporaryDirectory() as tmp:
         with keep_latin_words(keep_latin):
-            model = docxrender.build_model(parts, tmp)
+            model = docxrender.build_model(parts, tmp, roots=roots)
             doc.model = model
             doc.page_width = model["page_width"]
             doc.page_height = model["page_height"]
@@ -442,6 +446,7 @@ def _merge_runs(root):
             continue
         children = list(parent)
         index = 0
+        changed = False
         while index < len(children) - 1:
             a = children[index]
             if a.tag != tag_r or any(c.tag not in tag_text for c in a):
@@ -461,12 +466,12 @@ def _merge_runs(root):
             a_t, b_t = a.find(tag_t), b.find(tag_t)
             if a_t is not None and b_t is not None and _xml_equal(a_pr, b_pr):
                 a_t.text = (a_t.text or "") + (b_t.text or "")
-                removed = children[index + 1:nxt + 1]
                 del children[index + 1:nxt + 1]
-                for child in removed:
-                    parent.remove(child)
+                changed = True
                 continue
             index += 1
+        if changed:
+            parent[:] = children
 
 
 def _font_slots(rpr):
@@ -476,15 +481,23 @@ def _font_slots(rpr):
     fonts = rpr.find(f"{_W}rFonts")
     if fonts is None:
         return {}
-    return {attr: fonts.get(f"{_W}{attr}")
-            for attr in ("ascii", "hAnsi", "cs", "eastAsia")
-            if fonts.get(f"{_W}{attr}")}
+    slots = {}
+    for attr in ("ascii", "hAnsi", "cs", "eastAsia"):
+        value = fonts.get(f"{_W}{attr}")
+        if value:
+            slots[attr] = value
+    return slots
 
 
 def _run_font(run_el):
-    slots = _font_slots(run_el.find(f"{_W}rPr"))
-    return slots.get("ascii") or slots.get("cs") or \
-        slots.get("hAnsi") or ""
+    rpr = run_el.find(f"{_W}rPr")
+    if rpr is None:
+        return ""
+    fonts = rpr.find(f"{_W}rFonts")
+    if fonts is None:
+        return ""
+    return fonts.get(f"{_W}ascii") or fonts.get(f"{_W}cs") or \
+        fonts.get(f"{_W}hAnsi") or ""
 
 
 class _StyleFonts:
@@ -593,9 +606,10 @@ def _set_run_font(run_el, family, scale, bold_hint=False, base_size=None):
 
 
 def _convert_xml_part(data, scale, keep_latin, is_header_footer=False,
-                      styles_data=None):
+                      styles_data=None, *, return_root=False):
     """Convert Classic ANSI runs in one WordprocessingML part in place.
-    Returns (bytes, changed, page_field_was_mj)."""
+    Returns (result, changed, page_field_was_mj), where result is the
+    serialized bytes or, with return_root=True, the converted element."""
     from .docxinput import TBLPR_ORDER, _page_field_runs
     root = ET.fromstring(data)
     _merge_runs(root)
@@ -629,14 +643,23 @@ def _convert_xml_part(data, scale, keep_latin, is_header_footer=False,
     def clean(text):
         return (text or "").replace("\u200d", "").replace("\u200c", "")
 
-    def text_nodes(run_el):
-        return [node for node in run_el.iter(f"{_W}t")]
+    tag_rpr = f"{_W}rPr"
+    tag_t = f"{_W}t"
+    xml_space = "{http://www.w3.org/XML/1998/namespace}space"
 
-    def is_text_only(run_el):
-        return all(c.tag in (f"{_W}rPr", f"{_W}t") for c in run_el) \
-            and bool(text_nodes(run_el)) \
-            and not _BENGALI.search(
-                "".join(node.text or "" for node in text_nodes(run_el)))
+    def text_nodes(run_el):
+        return [node for node in run_el.iter(tag_t)]
+
+    def is_text_only(run_el, nodes=None):
+        if nodes is None:
+            nodes = text_nodes(run_el)
+        if not nodes:
+            return False
+        for child in run_el:
+            if child.tag != tag_rpr and child.tag != tag_t:
+                return False
+        return not _BENGALI.search(
+            "".join(node.text or "" for node in nodes))
 
     with keep_latin_words(keep_latin):
         # Convert consecutive MJ runs as one text, so a pre-base vowel
@@ -644,55 +667,52 @@ def _convert_xml_part(data, scale, keep_latin, is_header_footer=False,
         # still lands in logical order; the result is sliced back
         # across the runs at the old boundaries.
         grouped = set()
+
+        def flush(group):
+            raw = ["".join(clean(node.text) for node in nodes)
+                   for _run_el, nodes in group]
+            whole = convert_text("".join(raw))
+            pieces = [whole] if len(raw) == 1 else \
+                [convert_text(text) for text in raw]
+            if whole != "".join(pieces):
+                # Slice back at the old boundaries, moved so no
+                # boundary falls inside a Bengali cluster (before
+                # a combining sign, after a hasanta).
+                cuts, at = [], 0
+                for piece in pieces[:-1]:
+                    at += len(piece)
+                    while 0 < at < len(whole) and (
+                            unicodedata.category(whole[at])
+                            in ("Mn", "Mc", "Me")
+                            or whole[at - 1] in "্‍"):
+                        at += 1
+                    cuts.append(at)
+                pieces, at = [], 0
+                for cut in cuts + [len(whole)]:
+                    pieces.append(whole[at:cut])
+                    at = cut
+            for (run_el, nodes), text in zip(group, pieces):
+                nodes[0].text = text
+                nodes[0].set(xml_space, "preserve")
+                for node in nodes[1:]:
+                    node.text = ""
+                grouped.add(id(run_el))
+
         for parent in root.iter():
             group = []
-
-            def flush(group=group):
-                if not group:
-                    return
-                raw = ["".join(clean(node.text)
-                               for node in text_nodes(run_el))
-                       for run_el in group]
-                whole = convert_text("".join(raw))
-                pieces = [whole] if len(raw) == 1 else \
-                    [convert_text(text) for text in raw]
-                if whole != "".join(pieces):
-                    # Slice back at the old boundaries, moved so no
-                    # boundary falls inside a Bengali cluster (before
-                    # a combining sign, after a hasanta).
-                    cuts, at = [], 0
-                    for piece in pieces[:-1]:
-                        at += len(piece)
-                        while 0 < at < len(whole) and (
-                                unicodedata.category(whole[at])
-                                in ("Mn", "Mc", "Me")
-                                or whole[at - 1] in "্‍"):
-                            at += 1
-                        cuts.append(at)
-                    pieces, at = [], 0
-                    for cut in cuts + [len(whole)]:
-                        pieces.append(whole[at:cut])
-                        at = cut
-                for run_el, text in zip(group, pieces):
-                    nodes = text_nodes(run_el)
-                    nodes[0].text = text
-                    nodes[0].set(
-                        "{http://www.w3.org/XML/1998/namespace}space",
-                        "preserve")
-                    for node in nodes[1:]:
-                        node.text = ""
-                    grouped.add(id(run_el))
-                group.clear()
-
             for child in parent:
                 if child.tag in _ZERO_WIDTH and group:
                     continue
-                if child.tag == f"{_W}r" and id(child) in mj_runs \
-                        and is_text_only(child):
-                    group.append(child)
-                else:
-                    flush()
-            flush()
+                if child.tag == f"{_W}r" and id(child) in mj_runs:
+                    nodes = text_nodes(child)
+                    if is_text_only(child, nodes):
+                        group.append((child, nodes))
+                        continue
+                if group:
+                    flush(group)
+                    group = []
+            if group:
+                flush(group)
         for run_el, size in mj_runs.values():
             if id(run_el) not in grouped:
                 for node in text_nodes(run_el):
@@ -722,7 +742,7 @@ def _convert_xml_part(data, scale, keep_latin, is_header_footer=False,
                 fonts.set(f"{_W}{attr}", FONT_NAME)
                 changed = True
     if not changed:
-        return data, False, page_field_was_mj
+        return (None if return_root else data), False, page_field_was_mj
     # Exact line spacing on converted paragraphs without pictures,
     # and cell padding in tables that contain such paragraphs.
     for para in root.iter(f"{_W}p"):
@@ -779,6 +799,8 @@ def _convert_xml_part(data, scale, keep_latin, is_header_footer=False,
                     mar.append(el)
             el.set(f"{_W}w", "60")
             el.set(f"{_W}type", "dxa")
+    if return_root:
+        return root, True, page_field_was_mj
     ET.register_namespace("w", _W.strip("{}"))
     ET.register_namespace("r", _R.strip("{}"))
     return ET.tostring(root, encoding="UTF-8", xml_declaration=True), \
@@ -878,20 +900,32 @@ def _embed_fonts_in_docx(parts, font_dir):
     return parts
 
 
-def _converted_parts(parts, scale, keep_latin):
+def _converted_parts(parts, scale, keep_latin, *, roots=None):
     """Word parts with every MJ run converted, as the in-place .docx
-    conversion writes them (before fonts are embedded)."""
+    conversion writes them (before fonts are embedded).
+
+    When roots is a dict, converted XML roots needed by build_model are
+    returned in it instead of being serialized only to be parsed again.
+    """
     parts = dict(parts)
     styles_data = parts.get("word/styles.xml")
+    model_parts = ("word/document.xml", "word/footnotes.xml",
+                   "word/endnotes.xml")
     for name in list(parts):
         if re.match(r"word/(document|header\d*|footer\d*|footnotes|"
                     r"endnotes|comments)\.xml$", name):
-            data, _changed, _mj = _convert_xml_part(
+            reuse = roots is not None and name in model_parts
+            result, _changed, _mj = _convert_xml_part(
                 parts[name], scale, keep_latin,
                 is_header_footer=bool(re.match(r"word/(header|footer)",
                                                name)),
-                styles_data=styles_data)
-            parts[name] = data
+                styles_data=styles_data,
+                return_root=reuse)
+            if reuse:
+                if result is not None:
+                    roots[name] = result
+            else:
+                parts[name] = result
     # Font names in styles and numbering: replace MJ slots only, so
     # a Latin style keeps its Latin font.
     for name in ("word/styles.xml", "word/numbering.xml"):
@@ -1418,7 +1452,7 @@ def convert_docx(src, out_dir=".", *, stem=None, formats=("odt",),
     if "docx" in formats and _is_already_unicode_docx(parts):
         raise ValueError(
             "document is already in Unicode; nothing to convert to .docx")
-    doc = _read_docx(src, keep_latin, scale)
+    doc = _read_docx(src, keep_latin, scale, parts=parts)
     return _convert(doc, src, out_dir, stem, formats, scale, font_dir,
                     title, keep_latin)
 

@@ -26,8 +26,50 @@ def _w(tag):
     return f"{{{W}}}{tag}"
 
 
+_W_VAL = _w("val")
+_W_ASCII = _w("ascii")
+_W_HANSI = _w("hAnsi")
+_W_CS = _w("cs")
+_W_EASTASIA = _w("eastAsia")
+_W_ID = _w("id")
+_W_TYPE = _w("type")
+_T_RPR = _w("rPr")
+_T_RSTYLE = _w("rStyle")
+_T_RFONTS = _w("rFonts")
+_T_B = _w("b")
+_T_BCS = _w("bCs")
+_T_I = _w("i")
+_T_ICS = _w("iCs")
+_T_SZ = _w("sz")
+_T_SZCS = _w("szCs")
+_T_VERT = _w("vertAlign")
+_T_COLOR = _w("color")
+_T_U = _w("u")
+_T_T = _w("t")
+_T_TAB = _w("tab")
+_T_BR = _w("br")
+_T_FOOTNOTE_REF = _w("footnoteReference")
+_T_ENDNOTE_REF = _w("endnoteReference")
+_T_PPR = _w("pPr")
+_T_PSTYLE = _w("pStyle")
+_T_JC = _w("jc")
+_T_PAGEBREAK_BEFORE = _w("pageBreakBefore")
+_T_SPACING = _w("spacing")
+_T_IND = _w("ind")
+_T_BASEDON = _w("basedOn")
+_T_NAME = _w("name")
+_T_STYLE = _w("style")
+_T_STYLEID = _w("styleId")
+
+
 def _val(el, name="val"):
-    return el.get(_w(name)) if el is not None else None
+    if el is None:
+        return None
+    if name == "val":
+        return el.get(_W_VAL)
+    if name == "type":
+        return el.get(_W_TYPE)
+    return el.get(_w(name))
 
 
 def _on(el):
@@ -38,14 +80,17 @@ def _on(el):
 
 
 class _Styles:
-    def __init__(self, parts):
+    def __init__(self, parts, roots=None):
         self.by_id = {}
+        self._run_props_cache = {}
         data = parts.get("word/styles.xml")
-        if not data:
-            return
-        root = ET.fromstring(data)
-        for style in root.findall(_w("style")):
-            sid = style.get(_w("styleId"))
+        root = (roots or {}).get("word/styles.xml")
+        if root is None:
+            if not data:
+                return
+            root = ET.fromstring(data)
+        for style in root.findall(_T_STYLE):
+            sid = style.get(_T_STYLEID)
             if sid:
                 self.by_id[sid] = style
 
@@ -55,21 +100,25 @@ class _Styles:
             seen.add(sid)
             style = self.by_id[sid]
             out.append(style)
-            based = style.find(_w("basedOn"))
+            based = style.find(_T_BASEDON)
             sid = _val(based)
         return out
 
     def run_props(self, sid):
+        cached = self._run_props_cache.get(sid)
+        if cached is not None:
+            return cached
         props = {}
         for style in reversed(self.chain(sid)):
-            rpr = style.find(_w("rPr"))
+            rpr = style.find(_T_RPR)
             if rpr is not None:
                 props.update(_rpr_dict(rpr))
+        self._run_props_cache[sid] = props
         return props
 
     def para_name(self, sid):
         for style in self.chain(sid):
-            name = style.find(_w("name"))
+            name = style.find(_T_NAME)
             if name is not None:
                 return _val(name) or ""
         return sid or ""
@@ -77,75 +126,98 @@ class _Styles:
 
 def _rpr_dict(rpr):
     props = {}
-    fonts = rpr.find(_w("rFonts"))
+    fonts = rpr.find(_T_RFONTS)
     if fonts is not None:
-        props["font"] = fonts.get(_w("ascii")) or fonts.get(_w("cs")) or \
-            fonts.get(_w("hAnsi")) or ""
-    if rpr.find(_w("b")) is not None or rpr.find(_w("bCs")) is not None:
-        props["bold"] = _on(rpr.find(_w("b"))) or _on(rpr.find(_w("bCs")))
-    if rpr.find(_w("i")) is not None or rpr.find(_w("iCs")) is not None:
-        props["italic"] = _on(rpr.find(_w("i"))) or _on(rpr.find(_w("iCs")))
-    sz = rpr.find(_w("sz"))
+        props["font"] = fonts.get(_W_ASCII) or fonts.get(_W_CS) or \
+            fonts.get(_W_HANSI) or ""
+    b = rpr.find(_T_B)
+    bcs = rpr.find(_T_BCS)
+    if b is not None or bcs is not None:
+        props["bold"] = _on(b) or _on(bcs)
+    italic = rpr.find(_T_I)
+    italics_cs = rpr.find(_T_ICS)
+    if italic is not None or italics_cs is not None:
+        props["italic"] = _on(italic) or _on(italics_cs)
+    sz = rpr.find(_T_SZ)
     if sz is None:
-        sz = rpr.find(_w("szCs"))
-    if sz is not None and _val(sz):
-        props["size"] = int(_val(sz)) / 2
-    vert = rpr.find(_w("vertAlign"))
-    if vert is not None and _val(vert) in ("superscript", "subscript"):
-        props["vert"] = _val(vert)
-    color = rpr.find(_w("color"))
-    if color is not None and _val(color) not in (None, "auto"):
-        props["color"] = _val(color)
-    if rpr.find(_w("u")) is not None:
-        props["underline"] = _val(rpr.find(_w("u"))) != "none"
+        sz = rpr.find(_T_SZCS)
+    if sz is not None:
+        size_value = sz.get(_W_VAL)
+        if size_value:
+            props["size"] = int(size_value) / 2
+    vert = rpr.find(_T_VERT)
+    if vert is not None:
+        vert_value = vert.get(_W_VAL)
+        if vert_value in ("superscript", "subscript"):
+            props["vert"] = vert_value
+    color = rpr.find(_T_COLOR)
+    if color is not None:
+        color_value = color.get(_W_VAL)
+        if color_value not in (None, "auto"):
+            props["color"] = color_value
+    underline = rpr.find(_T_U)
+    if underline is not None:
+        props["underline"] = underline.get(_W_VAL) != "none"
     return props
 
 
 def _run_model(run_el, styles, any_mj, footnotes):
-    rpr = run_el.find(_w("rPr"))
+    rpr = run_el.find(_T_RPR)
     props = {}
     if rpr is not None:
-        style_el = rpr.find(_w("rStyle"))
+        style_el = rpr.find(_T_RSTYLE)
         if style_el is not None:
-            props.update(styles.run_props(_val(style_el)))
+            props.update(styles.run_props(style_el.get(_W_VAL)))
         props.update(_rpr_dict(rpr))
     font = props.get("font", "")
     # Latin font in MJ, or no Latin font and the cs font in MJ (the
     # font slot _rpr_dict reports is ascii, else cs, else hAnsi).
-    fonts_el = rpr.find(_w("rFonts")) if rpr is not None else None
-    slots = {attr: fonts_el.get(_w(attr)) for attr in
-             ("ascii", "hAnsi", "cs") if fonts_el is not None
-             and fonts_el.get(_w(attr))}
+    fonts_el = rpr.find(_T_RFONTS) if rpr is not None else None
+    slots = {}
+    if fonts_el is not None:
+        for attr, tag in (("ascii", _W_ASCII), ("hAnsi", _W_HANSI),
+                          ("cs", _W_CS)):
+            value = fonts_el.get(tag)
+            if value:
+                slots[attr] = value
     latin = slots.get("ascii") or slots.get("hAnsi")
     if slots:
         is_mj = "MJ" in latin if latin else "MJ" in (slots.get("cs") or "")
     else:
         is_mj = "MJ" in font     # inherited through a style
+    bold = props.get("bold", False)
+    italic_prop = props.get("italic", False)
+    size = props.get("size", 0.0)
+    vert = props.get("vert")
+    color = props.get("color")
+    underline = props.get("underline", False)
     runs = []
+    append = runs.append
     for node in run_el:
-        if node.tag == _w("t"):
+        tag = node.tag
+        if tag == _T_T:
             text = node.text or ""
             if text:
-                runs.append({"text": text, "bold": props.get("bold", False),
-                             "italic": props.get("italic", False),
-                             "size": props.get("size", 0.0),
-                             "vert": props.get("vert"),
-                             "color": props.get("color"),
-                             "underline": props.get("underline", False),
-                             "_mj": is_mj and not _BENGALI.search(text)})
-        elif node.tag == _w("tab"):
-            runs.append({"text": "\t", "vert": props.get("vert")})
-        elif node.tag == _w("br"):
+                append({"text": text, "bold": bold,
+                        "italic": italic_prop,
+                        "size": size,
+                        "vert": vert,
+                        "color": color,
+                        "underline": underline,
+                        "_mj": is_mj and not _BENGALI.search(text)})
+        elif tag == _T_TAB:
+            append({"text": "\t", "vert": vert})
+        elif tag == _T_BR:
             if _val(node, "type") == "page":
-                runs.append({"pagebreak": True})
+                append({"pagebreak": True})
             else:
-                runs.append({"text": "\n", "vert": props.get("vert")})
-        elif node.tag == _w("footnoteReference"):
-            fid = node.get(_w("id"))
-            runs.append({"note": fid, "text": "", "vert": "superscript"})
-        elif node.tag == _w("endnoteReference"):
-            runs.append({"note": "e" + str(node.get(_w("id"))), "text": "",
-                         "vert": "superscript"})
+                append({"text": "\n", "vert": vert})
+        elif tag == _T_FOOTNOTE_REF:
+            fid = node.get(_W_ID)
+            append({"note": fid, "text": "", "vert": "superscript"})
+        elif tag == _T_ENDNOTE_REF:
+            append({"note": "e" + str(node.get(_W_ID)), "text": "",
+                    "vert": "superscript"})
     return runs
 
 
@@ -315,23 +387,29 @@ def _table_model(tbl_el, styles, any_mj, footnotes, rels, parts, tmp_dir,
     return {"kind": "table", "rows": rows, "grid": grid}
 
 
-def build_model(parts, tmp_dir):
+def build_model(parts, tmp_dir, roots=None):
     """Word parts {name: bytes} -> {'blocks', 'footnotes', 'images',
     'page_width', 'page_height', 'margins', 'title'}."""
     os.makedirs(tmp_dir, exist_ok=True)
-    styles = _Styles(parts)
+    styles = _Styles(parts, roots)
     rels = {}
+    rel_root = (roots or {}).get("word/_rels/document.xml.rels")
     rel_data = parts.get("word/_rels/document.xml.rels")
-    if rel_data:
+    if rel_root is not None:
+        for rel in rel_root:
+            rels[rel.get("Id")] = rel.get("Target", "")
+    elif rel_data:
         for rel in ET.fromstring(rel_data):
             rels[rel.get("Id")] = rel.get("Target", "")
     footnotes = {}
     for part_name, prefix in (("word/footnotes.xml", ""),
                               ("word/endnotes.xml", "e")):
         data = parts.get(part_name)
-        if not data:
-            continue
-        root = ET.fromstring(data)
+        root = (roots or {}).get(part_name)
+        if root is None:
+            if not data:
+                continue
+            root = ET.fromstring(data)
         tag = "footnote" if not prefix else "endnote"
         for note in root.findall(_w(tag)):
             nid = note.get(_w("id"))
@@ -342,7 +420,9 @@ def build_model(parts, tmp_dir):
                                  tmp_dir, [])
                      for p in note.findall(_w("p"))]
             footnotes[prefix + str(nid)] = paras
-    root = ET.fromstring(parts["word/document.xml"])
+    root = (roots or {}).get("word/document.xml")
+    if root is None:
+        root = ET.fromstring(parts["word/document.xml"])
     any_mj = b"SutonnyMJ" in parts["word/document.xml"]
     body = root.find(_w("body"))
     blocks, images = [], []
