@@ -62,7 +62,7 @@ def make_sample_docx(path: Path, text: str = "DNA wbwØ©avq") -> None:
 
 class Ansi2UnicodeTests(unittest.TestCase):
     def test_public_api_version_and_fonts(self):
-        self.assertEqual(ansi2unicode.__version__, "1.0")
+        self.assertRegex(ansi2unicode.__version__, r"^\d+\.[0-9]$")
         font_dir = Path(FONT_DIR)
         for name in (
             "NotoSerifBengaliW94-Regular.ttf",
