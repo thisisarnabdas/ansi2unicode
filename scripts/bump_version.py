@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Advance the ansi2unicode version by one step on each code change.
+"""Advance the ansi2unicode version by one step for the next release.
 
 Version sequence: 1.0 -> 1.1 -> ... -> 1.9 -> 2.0 -> 2.1 -> ... -> 2.9 -> 3.0.
-Documentation-only changes do not need a version bump.
+Several local changes pushed together are one increment, never one bump per
+local edit. Documentation-only changes do not need a version bump.
 """
 
 from __future__ import annotations

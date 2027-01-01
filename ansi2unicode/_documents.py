@@ -1,10 +1,11 @@
 # Copyright (C) 2026 Arnab Das
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Document conversion: PDF / DOCX in, PDF / DOCX / EPUB / MD / HTML out.
+"""Document conversion: PDF / DOCX in, PDF / DOCX / ODT out.
 
 Original clean-room implementation from the documented behaviour.
-Word input converted to Word is done in place, so styles, spacing,
-alignment, page setup, tables, pictures, headers, footers and
+Word input defaults to OpenDocument Text (.odt) output and can still
+be written back as Word. Word to Word is done in place, so styles,
+spacing, alignment, page setup, tables, pictures, headers, footers and
 footnotes stay as they were; only Classic ANSI runs change. PDF input
 is measured (body size, text edges, page size, block positions,
 tables, footnotes, page numbers) and rebuilt at that layout.
@@ -15,9 +16,7 @@ ANSI2UNICODE_FONT_DIR overrides them.
 
 from __future__ import annotations
 
-import base64
 import glob
-import html as html_mod
 import os
 import re
 import tempfile
@@ -34,7 +33,7 @@ from .docxexport import DIGITS_FONT, FONT_NAME, _obfuscate
 
 __all__ = ["convert_file", "convert_pdf", "convert_docx"]
 
-_FORMATS = ("pdf", "docx", "epub", "md", "html")
+_FORMATS = ("pdf", "docx", "odt")
 _BENGALI = re.compile(r"[ঀ-৿]")
 _BN_DIGITS = "০১২৩৪৫৬৭৮৯"
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -149,8 +148,6 @@ def _check_formats(formats, default):
     out = []
     for fmt in formats:
         fmt = str(fmt).strip().lower().lstrip(".")
-        if fmt == "markdown":
-            fmt = "md"
         if not fmt:
             continue
         if fmt not in _FORMATS:
@@ -158,7 +155,7 @@ def _check_formats(formats, default):
         if fmt not in out:
             out.append(fmt)
     if not out:
-        raise ValueError("no output format given (use pdf, docx, epub, md or html)")
+        raise ValueError("no output format given (use pdf, docx or odt)")
     return tuple(out)
 
 
@@ -319,7 +316,7 @@ def _read_docx(src, keep_latin, scale=0.9):
         # Read the document as the in-place Word conversion would
         # write it (split runs merged, Classic ANSI runs converted and
         # scaled), so exporting the original and exporting the
-        # converted .docx give the same e-book and Markdown.
+        # converted .docx give the same ODT / PDF output.
         parts = _converted_parts(parts, scale, keep_latin)
     doc = Document(source="docx")
     with tempfile.TemporaryDirectory() as tmp:
@@ -917,322 +914,6 @@ def _convert_docx_inplace(src, path, scale, font_dir, keep_latin):
 
 # ---------------------------------------------------------------- writers
 
-def _runs_md(runs, footnotes=None):
-    out = []
-    for run in runs:
-        text = run.text
-        text = text.replace("\\", "\\\\").replace("*", "\\*") \
-            .replace("_", "\\_").replace("`", "\\`")
-        if run.vert == "superscript" and text:
-            text = f"<sup>{text}</sup>"
-        elif run.vert == "subscript" and text:
-            text = f"<sub>{text}</sub>"
-        elif run.bold and run.italic and text.strip():
-            text = f"***{text}***"
-        elif run.bold and text.strip():
-            text = f"**{text}**"
-        elif run.italic and text.strip():
-            text = f"*{text}*"
-        out.append(text)
-        if run.note is not None and footnotes:
-            note_runs = footnotes.get(str(run.note), [])
-            note_text = "".join(r.text for r in note_runs).strip()
-            if note_text:
-                out.append(f"<sup>{_bn(run.note)}</sup> {note_text}")
-    return "".join(out)
-
-
-def _write_md(doc, path, stem):
-    lines, image_no = [], 0
-    image_dir = path.parent / f"{stem}_unicode_images"
-    for block in doc.blocks:
-        if block.kind == "heading":
-            lines.append("#" * max(1, min(6, block.level)) + " " +
-                         _runs_md(block.runs))
-        elif block.kind == "para":
-            text = _runs_md(block.runs, doc.footnotes)
-            text = re.sub(r"^[●•▪◦■▸►]\s*", "- ", text)
-            if block.align == "center":
-                text = f'<p align="center">{text}</p>'
-            lines.append(text)
-        elif block.kind == "table" and block.rows:
-            # An HTML table: Markdown pipe tables would put a "|"
-            # token between every pair of cells and lose merged
-            # cells; raw HTML renders as a table and keeps the words.
-            cells = block.cells or [[{"text": text} for text in row]
-                                     for row in block.rows]
-            opening = '<table class="grid">' if block.grid else "<table>"
-            rows = []
-            for row in cells:
-                rendered = []
-                for cell in row:
-                    attrs = ""
-                    if cell.get("colspan", 1) > 1:
-                        attrs += f' colspan="{cell["colspan"]}"'
-                    if cell.get("rowspan", 1) > 1:
-                        attrs += f' rowspan="{cell["rowspan"]}"'
-                    rendered.append(
-                        f"<td{attrs}>{html_mod.escape(cell['text'])}</td>")
-                rows.append("<tr>" + "".join(rendered) + "</tr>")
-            lines.append(opening + "".join(rows) + "</table>")
-        elif block.kind == "image":
-            image_no += 1
-            image_dir.mkdir(parents=True, exist_ok=True)
-            name = f"image{image_no}.{block.image_ext}"
-            (image_dir / name).write_bytes(block.image)
-            lines.append(f"![]({stem}_unicode_images/{name})")
-        elif block.kind == "footnote":
-            continue  # already in place via its mark
-        elif block.kind == "pagebreak":
-            lines.append("---")
-        lines.append("")
-    path.write_text("\n".join(lines), encoding="utf-8")
-
-
-def _runs_html(runs):
-    out = []
-    for run in runs:
-        if run.note is not None and not run.text:
-            out.append(f'<a epub:type="noteref" id="fnref{run.note}" '
-                       f'href="#fn{run.note}"><sup>{_bn(run.note)}</sup></a>')
-            continue
-        text = html_mod.escape(run.text)
-        if run.bold:
-            text = f"<strong>{text}</strong>"
-        if run.italic:
-            text = f"<em>{text}</em>"
-        if run.vert == "superscript":
-            text = f"<sup>{text}</sup>"
-        elif run.vert == "subscript":
-            text = f"<sub>{text}</sub>"
-        out.append(text)
-    return "".join(out)
-
-
-def _block_html(block, image_src, doc):
-    if block.kind == "heading":
-        level = min(6, max(1, block.level))
-        return f"<h{level}>{_runs_html(block.runs)}</h{level}>"
-    if block.kind == "para":
-        styles = []
-        if block.align == "center":
-            styles.append("text-align:center")
-        if block.space_before:
-            styles.append(f"margin-top:{block.space_before:.1f}pt")
-        if block.indent:
-            styles.append(f"text-indent:{block.indent:.1f}pt")
-        style = f' style="{";".join(styles)}"' if styles else ""
-        return f"<p{style}>{_runs_html(block.runs)}</p>"
-    if block.kind == "table" and block.cells:
-        rows = []
-        for row in block.cells:
-            cells = []
-            for cell in row:
-                attrs = ""
-                if cell.get("colspan", 1) > 1:
-                    attrs += f' colspan="{cell["colspan"]}"'
-                if cell.get("rowspan", 1) > 1:
-                    attrs += f' rowspan="{cell["rowspan"]}"'
-                cells.append(f"<td{attrs}>{html_mod.escape(cell['text'])}</td>")
-            rows.append("<tr>" + "".join(cells) + "</tr>")
-        cls = ' class="grid"' if block.grid else ""
-        return f"<table{cls}>" + "".join(rows) + "</table>"
-    if block.kind == "image":
-        return f'<p><img src="{image_src(block)}" alt=""/></p>'
-    return ""
-
-
-_CSS = ("body{font-family:'Noto Serif Bengali W94',serif;line-height:1.6;"
-        "text-align:justify}p{margin:0;text-indent:1.5em}"
-        "h1,h2,h3{text-align:center;text-indent:0}"
-        "table{border-collapse:collapse;margin:1em auto}"
-        "td{padding:.3em .6em;vertical-align:top}"
-        "table.grid td{border:1px solid #888}img{max-width:100%}")
-
-
-def _font_face(font_path, bold=False):
-    if not font_path or not Path(font_path).exists():
-        return ""
-    data = base64.b64encode(Path(font_path).read_bytes()).decode()
-    weight = "font-weight:bold;" if bold else ""
-    return ("@font-face{font-family:'Noto Serif Bengali W94';" + weight +
-            f"src: url('data:font/ttf;base64,{data}')}}")
-
-
-def _write_html(doc, path, font_dir):
-    regular, bold, _digits, _digits_bold = _find_fonts(font_dir)
-
-    def src(block):
-        mime = "image/png" if block.image_ext == "png" else \
-            f"image/{block.image_ext}"
-        return f"data:{mime};base64," + \
-            base64.b64encode(block.image).decode()
-
-    pages, current = [], []
-    for block in doc.blocks:
-        if block.kind == "pagebreak":
-            pages.append(current)
-            current = []
-        elif block.kind == "footnote":
-            continue
-        else:
-            current.append(block)
-    pages.append(current)
-    page_html = []
-    for blocks in pages:
-        inner = "\n".join(_block_html(b, src, doc) for b in blocks)
-        page_html.append(f'<section class="page">{inner}</section>')
-    notes = ""
-    if doc.footnotes:
-        items = []
-        for nid, runs in doc.footnotes.items():
-            items.append(f'<aside epub:type="footnote" id="fn{nid}">'
-                         f'<a href="#fnref{nid}">↩</a>'
-                         f"<p>{_runs_html(runs)}</p></aside>")
-        notes = "".join(items)
-    bg = f"background:#{doc.page_colour};" if doc.page_colour else ""
-    css = (_font_face(regular) + _font_face(bold, bold=True) + _CSS +
-           f"@page{{size:{doc.page_width:.0f}pt {doc.page_height:.0f}pt;"
-           "margin:0}"
-           f".page{{width:{doc.page_width:.0f}pt;"
-           f"min-height:{doc.page_height:.0f}pt;{bg}"
-           f"padding:{doc.margin_top:.0f}pt {doc.margin_right:.0f}pt "
-           f"{doc.margin_bottom:.0f}pt {doc.margin_left:.0f}pt;"
-           "box-sizing:border-box;page-break-after:always;margin:auto}")
-    page = ("<!DOCTYPE html>\n<html lang=\"bn\"><head><meta charset=\"utf-8\"/>"
-            f"<title>{html_mod.escape(doc.title or 'Document')}</title>"
-            f"<style>{css}</style></head><body>"
-            + "\n".join(page_html) + notes +
-            "<script>window.addEventListener('load',function(){"
-            "document.body.dataset.ready='1';});</script>"
-            "</body></html>")
-    path.write_text(page, encoding="utf-8")
-
-
-def _write_epub(doc, path, font_dir, title):
-    # Word input: render from the Word model (chapters, footnotes,
-    # empty-line spacing, picture shrinking all handled there).
-    if doc.model is not None:
-        from . import docxrender
-        regular_dir = font_dir or os.environ.get("ANSI2UNICODE_FONT_DIR") \
-            or str(_FONT_DIR)
-        docxrender.export_epub(doc.model, str(path), regular_dir,
-                               title=title)
-        return
-    from .epubexport import CSS, _web_image
-    regular, bold, _digits, _digits_bold = _find_fonts(font_dir)
-    title = title or doc.title or "Document"
-    # Chapters at level-1 headings; page markers for printed pages.
-    chapters, current = [], []
-    for block in doc.blocks:
-        if block.kind == "heading" and block.level <= 1 and \
-                any(b.kind != "pagebreak" for b in current):
-            chapters.append(current)
-            current = [block]
-        else:
-            current.append(block)
-    if current:
-        chapters.append(current)
-    if not chapters:
-        chapters = [[]]
-    files, manifest, spine, nav = {}, [], [], []
-    image_no = [0]
-
-    def image_src(block):
-        image_no[0] += 1
-        name = f"images/image{image_no[0]}"
-        data, ext = block.image, "." + block.image_ext
-        with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
-            tmp.write(data)
-            tmp_path = tmp.name
-        try:
-            data, ext = _web_image(tmp_path)
-        except Exception:
-            pass
-        finally:
-            os.unlink(tmp_path)
-        name += ext
-        files[f"OEBPS/{name}"] = data
-        media = {".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-                 ".png": "image/png", ".gif": "image/gif"}.get(ext, "image/png")
-        manifest.append(f'<item id="img{image_no[0]}" href="{name}" '
-                        f'media-type="{media}"/>')
-        return "../" + name
-
-    for index, blocks in enumerate(chapters, 1):
-        parts, notes = [], []
-        for block in blocks:
-            if block.kind == "pagebreak":
-                if block.number:
-                    parts.append(
-                        f'<span epub:type="pagebreak" id="page-{block.number}" '
-                        f'title="{block.number}"></span>')
-                continue
-            if block.kind == "footnote":
-                notes.append(block)
-                continue
-            parts.append(_block_html(block, image_src, doc))
-        for block in notes:
-            parts.append(
-                f'<aside epub:type="footnote" id="fn{block.note_id}">'
-                f'<a href="#fnref{block.note_id}">↩</a>'
-                f"<p>{_runs_html(block.runs)}</p></aside>")
-        heading = next((b.text for b in blocks if b.kind == "heading"),
-                       title if index == 1 else f"Chapter {index}")
-        files[f"OEBPS/text/chapter{index}.xhtml"] = (
-            '<?xml version="1.0" encoding="utf-8"?>'
-            '<html xmlns="http://www.w3.org/1999/xhtml" '
-            'xmlns:epub="http://www.idpf.org/2007/ops" lang="bn"><head>'
-            f"<title>{xml_escape(heading)}</title>"
-            '<link rel="stylesheet" href="../style.css"/></head><body>'
-            + "".join(parts) + "</body></html>").encode()
-        manifest.append(f'<item id="ch{index}" href="text/chapter{index}.xhtml" '
-                        'media-type="application/xhtml+xml"/>')
-        spine.append(f'<itemref idref="ch{index}"/>')
-        nav.append(f'<li><a href="text/chapter{index}.xhtml">'
-                   f"{xml_escape(heading)}</a></li>")
-    for name, font_path in (("regular", regular), ("bold", bold)):
-        if font_path and Path(font_path).exists():
-            files[f"OEBPS/fonts/{name}.ttf"] = Path(font_path).read_bytes()
-            manifest.append(f'<item id="font-{name}" href="fonts/{name}.ttf" '
-                            'media-type="font/ttf"/>')
-    files["OEBPS/style.css"] = CSS.encode()
-    manifest.append('<item id="css" href="style.css" media-type="text/css"/>')
-    manifest.append('<item id="nav" href="nav.xhtml" '
-                    'media-type="application/xhtml+xml" properties="nav"/>')
-    files["OEBPS/nav.xhtml"] = (
-        '<?xml version="1.0" encoding="utf-8"?>'
-        '<html xmlns="http://www.w3.org/1999/xhtml" '
-        'xmlns:epub="http://www.idpf.org/2007/ops" lang="bn"><head>'
-        f"<title>{xml_escape(title)}</title></head><body>"
-        f'<nav epub:type="toc"><ol>{"".join(nav)}</ol></nav>'
-        "</body></html>").encode()
-    files["OEBPS/content.opf"] = (
-        '<?xml version="1.0" encoding="utf-8"?>'
-        '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" '
-        'unique-identifier="bookid"><metadata '
-        'xmlns:dc="http://purl.org/dc/elements/1.1/">'
-        f'<dc:identifier id="bookid">urn:uuid:{uuid.uuid4()}</dc:identifier>'
-        f"<dc:title>{xml_escape(title)}</dc:title>"
-        "<dc:language>bn</dc:language>"
-        '<meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>'
-        f'</metadata><manifest>{"".join(manifest)}</manifest>'
-        f'<spine>{"".join(spine)}</spine></package>').encode()
-    files["META-INF/container.xml"] = (
-        '<?xml version="1.0"?>'
-        '<container version="1.0" '
-        'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
-        '<rootfiles><rootfile full-path="OEBPS/content.opf" '
-        'media-type="application/oebps-package+xml"/></rootfiles>'
-        "</container>").encode()
-    with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr(zipfile.ZipInfo("mimetype"),
-                         "application/epub+zip",
-                         compress_type=zipfile.ZIP_STORED)
-        for name, data in files.items():
-            archive.writestr(name, data, compress_type=zipfile.ZIP_DEFLATED)
-
-
 def _write_docx(doc, path, font_dir, scale):
     """Word output rebuilt at the source layout (PDF input)."""
     body_size = max(9.0, doc.body_size * scale)
@@ -1462,6 +1143,19 @@ def _write_docx(doc, path, font_dir, scale):
             archive.writestr(name, data)
 
 
+def _write_odt(doc, path, font_dir, scale, title):
+    from .odtexport import write_odt
+
+    regular, bold, digits, digits_bold = _find_fonts(font_dir)
+    return write_odt(
+        doc,
+        path,
+        scale=scale,
+        title=title,
+        fonts=(regular, bold, digits, digits_bold),
+    )
+
+
 def _write_pdf(doc, path, font_dir, scale):
     try:
         import pymupdf
@@ -1667,12 +1361,8 @@ def _convert(doc, src, out_dir, stem, formats, scale, font_dir, title,
     paths = {}
     for fmt in formats:
         path = out_dir / f"{out_stem}.{fmt}"
-        if fmt == "md":
-            _write_md(doc, path, out_stem.replace("_unicode", ""))
-        elif fmt == "html":
-            _write_html(doc, path, font_dir)
-        elif fmt == "epub":
-            _write_epub(doc, path, font_dir, title)
+        if fmt == "odt":
+            _write_odt(doc, path, font_dir, scale, title)
         elif fmt == "docx":
             if doc.source == "docx":
                 _convert_docx_inplace(src, path, scale, font_dir, keep_latin)
@@ -1694,12 +1384,13 @@ def convert_pdf(src, out_dir=".", *, stem=None, formats=("pdf",), scale=0.9,
                     title, keep_latin)
 
 
-def convert_docx(src, out_dir=".", *, stem=None, formats=("docx",),
+def convert_docx(src, out_dir=".", *, stem=None, formats=("odt",),
                  font_dir=None, scale=0.9, title=None, keep_latin=()):
     """Convert an ANSI Bangla .docx to Unicode outputs. Returns
-    {format: path}. Already-Unicode input can be exported to
-    pdf/epub/md/html; asking for docx then is an error."""
-    formats = _check_formats(formats, "docx")
+    {format: path}. ODT is the default output; pass formats=("docx",)
+    to keep Word format. Already-Unicode input can be exported to
+    odt/pdf; asking for docx then is an error."""
+    formats = _check_formats(formats, "odt")
     parts = _docx_parts(src)
     if "docx" in formats and _is_already_unicode_docx(parts):
         raise ValueError(
@@ -1711,7 +1402,7 @@ def convert_docx(src, out_dir=".", *, stem=None, formats=("docx",),
 
 def convert_file(src, out_dir=".", formats=None, **kwargs):
     """Convert a PDF or .docx by extension. Returns {format: path}.
-    Without formats, the output is the input's own format."""
+    Without formats, PDF stays PDF and Word documents become ODT."""
     suffix = Path(src).suffix.lower()
     if suffix == ".pdf":
         return convert_pdf(src, out_dir,
@@ -1720,6 +1411,6 @@ def convert_file(src, out_dir=".", formats=None, **kwargs):
     if suffix == ".docx":
         return convert_docx(src, out_dir,
                             formats=formats if formats is not None
-                            else ("docx",), **kwargs)
+                            else ("odt",), **kwargs)
     raise ValueError(
         f"unsupported input type: {suffix or src} (use .pdf or .docx)")

@@ -17,7 +17,7 @@ __all__ = ["convert_text", "convert_file", "convert_pdf", "convert_docx",
 #: Folder with the bundled Bengali fonts (OFL); font_dir= overrides it.
 FONT_DIR = str(Path(__file__).parent / "fonts")
 
-_FORMATS = ("pdf", "docx", "epub", "md", "html")
+_FORMATS = ("pdf", "docx", "odt")
 
 
 def _check_formats(formats):
@@ -30,8 +30,6 @@ def _check_formats(formats):
     out = []
     for fmt in formats or ():
         fmt = str(fmt).strip().lower().lstrip(".")
-        if fmt == "markdown":
-            fmt = "md"
         if not fmt:
             continue
         if fmt not in _FORMATS:
@@ -39,7 +37,7 @@ def _check_formats(formats):
         if fmt not in out:
             out.append(fmt)
     if not out:
-        raise ValueError("no output format given (use pdf, docx, epub, md or html)")
+        raise ValueError("no output format given (use pdf, docx or odt)")
     return tuple(out)
 
 

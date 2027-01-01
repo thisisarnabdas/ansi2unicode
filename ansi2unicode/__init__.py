@@ -44,4 +44,4 @@ __all__ = [
     "enumerate_canonical_syllables", "variant_syllables",
     "exhaustive_check",
 ]
-__version__ = "1.1"
+__version__ = "1.2"

@@ -12,7 +12,7 @@ from ._diagnostics import diagnose_ansi
 from ._documents import convert_file
 from ._encoding import decode_legacy_bytes, read_legacy_text
 
-_FORMATS = ("pdf", "docx", "epub", "md", "html")
+_FORMATS = ("pdf", "docx", "odt")
 _USAGE = """usage: ansi2unicode [options] FILE...
 
 Convert Bangla Classic ANSI to Unicode.
@@ -20,11 +20,11 @@ Without FILE, converts text from stdin.
 
 options:
   -o, --out-dir DIR     output folder (default: .)
-  -f, --formats FMT...  outputs: pdf docx epub md html, separated by
-                        spaces or commas, or by repeating -f
-                        (default: the input's format)
-  --scale FACTOR        font-size factor for PDF/DOCX (default: 0.9)
-  --title TITLE         EPUB title (default: first heading)
+  -f, --formats FMT...  outputs: pdf docx odt, separated by spaces or
+                        commas, or by repeating -f
+                        (default: input format; Word DOCX -> ODT)
+  --scale FACTOR        font-size factor for PDF/DOCX/ODT (default: 0.9)
+  --title TITLE         document title (default: first heading)
   --font-dir DIR        folder with replacement Bengali fonts
   --keep-latin WORD|FILE  English word kept as typed, or a file
                         listing such words; repeatable
@@ -53,7 +53,7 @@ def _keep_latin(values):
 
 def _parse(argv):
     """Manual parse so -f takes following format words only:
-    '-f md epub a.pdf' and 'a.pdf -f md epub' both work."""
+    '-f pdf odt a.pdf' and 'a.pdf -f pdf odt' both work."""
     files, formats = [], None
     opts = {"out_dir": ".", "scale": 0.9, "title": None,
             "font_dir": None, "keep_latin": [],

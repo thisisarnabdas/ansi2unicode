@@ -284,6 +284,6 @@ gives the result for any length. ∎
 - Exhaustive enumeration bounds cluster length at 3 (§4);
   longer clusters rest on the continuation induction in §6,
   tested by random valid texts, not by enumeration.
-- Documents (PDF/DOCX/EPUB/Markdown/HTML) are outside the
+- Documents (PDF/DOCX/ODT) are outside the
   theorem: it covers the text conversion those pipelines call,
   not layout extraction or rendering.

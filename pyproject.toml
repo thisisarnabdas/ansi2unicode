@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ansi2unicode"
-version = "1.1"
+version = "1.2"
 description = "Convert Bangla Classic ANSI text and documents to Unicode."
 readme = "README.md"
 license = "AGPL-3.0-or-later"

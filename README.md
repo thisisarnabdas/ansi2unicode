@@ -1,7 +1,7 @@
 # ansi2unicode
 
 <p>
-  <img alt="Version 1.0" src="https://img.shields.io/badge/version-1.0-6C5CE7?style=for-the-badge">
+  <img alt="Version 1.2" src="https://img.shields.io/badge/version-1.2-6C5CE7?style=for-the-badge">
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white">
   <img alt="License AGPL-3.0-or-later" src="https://img.shields.io/badge/license-AGPL--3.0--or--later-00A86B?style=for-the-badge">
 </p>
@@ -14,7 +14,7 @@ Convert Bangla Classic ANSI text and documents to Unicode. The library is forwar
 pip install .
 ```
 
-For PDF and DOCX conversion, install PyMuPDF too:
+For PDF conversion, install PyMuPDF too:
 
 ```sh
 pip install ".[documents]"
@@ -39,20 +39,20 @@ print(convert_text("DNA wbwØ©avq", keep_latin=["DNA"]))
 from ansi2unicode import convert_file
 
 paths = convert_file(
-    "book.pdf",
+    "book.docx",
     "out/",
-    formats=("pdf", "docx", "epub", "md", "html"),
 )
-print(paths)
+print(paths)  # {"odt": "out/book_unicode.odt"}
 ```
 
-Supported inputs are ANSI PDF and DOCX. Output can be PDF, DOCX, EPUB, Markdown or printable HTML.
+Supported inputs are ANSI PDF and DOCX. Output can be PDF, DOCX or OpenDocument Text (ODT). Word documents become ODT by default. Pass `formats=("docx",)` to keep the Word format, or `formats=("odt", "pdf")` for several outputs.
 
 ## Command line
 
 ```sh
 echo 'wbwØ©avq' | ansi2unicode
-ansi2unicode book.pdf -f pdf docx epub md html -o out/
+ansi2unicode book.docx -o out/
+ansi2unicode book.pdf -f pdf odt -o out/
 python -m ansi2unicode notes.txt
 ```
 

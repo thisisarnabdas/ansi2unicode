@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Arnab Das
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Reading order as blocks (paragraphs, headings, pictures, tables,
-footnotes) from PDF pages, for MD, DOCX and EPUB output."""
+footnotes) from PDF pages, for ODT, DOCX and PDF output."""
 
 from __future__ import annotations
 
