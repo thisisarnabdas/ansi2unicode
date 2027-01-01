@@ -363,6 +363,20 @@ class _OdtWriter:
     # Inline content
     # ------------------------------------------------------------------
     def _inline_text(self, text: str, state: dict) -> str:
+        if not text:
+            return ""
+        value = _clean(text)
+        if not value:
+            return ""
+        if (
+            "\t" not in value
+            and "\n" not in value
+            and "  " not in value
+            and not value.startswith(" ")
+        ):
+            state["space"] = value.endswith(" ")
+            state["empty"] = False
+            return xml_escape(value)
         out: list[str] = []
         chunk: list[str] = []
 
@@ -371,7 +385,6 @@ class _OdtWriter:
                 out.append(xml_escape("".join(chunk)))
                 chunk.clear()
 
-        value = _clean(text)
         index = 0
         while index < len(value):
             char = value[index]

@@ -183,47 +183,101 @@ _VOWEL_MERGES = {
 # U+09C7 U+09BE -> U+09CB (ো), U+09C7 U+09D7 -> U+09CC (ৌ).
 # These are NOT identity mappings.
 _SIGN_MERGES = {"\u09c7\u09be": "\u09cb", "\u09c7\u09d7": "\u09cc"}
+_INDEPENDENT_VALUES = frozenset(_INDEPENDENT_VOWELS.values())
+_REORDER_SIGNS = _PRE_BASE | {"া", "ী", "ু", "ূ", "ৃ"}
+_VOWEL_SIGN_MERGES = {
+    "া": "আ", "ি": "ই", "ী": "ঈ", "ু": "উ", "ূ": "ঊ",
+    "ে": "এ", "ৈ": "ঐ", "ো": "ও", "ৌ": "ঔ",
+}
+_SIGN_AFTER_E = {"া": "ো", "ৗ": "ৌ"}
+_REORDER_TRIGGER_VALUES = frozenset(_PRE_BASE | {_REPH})
+_HASANTA_ENDINGS = frozenset(
+    {value for value in _TABLE.values() if value.endswith("্")} | {"র্", "্"}
+)
+_MERGE_TRIGGER_VALUES = frozenset(
+    {"ে", "অ", "ঁ", "র্", "্"}
+    | {
+        value
+        for value in _TABLE.values()
+        if value.startswith("্") or value.endswith("্")
+    }
+)
+_SINGLE_TABLE = {key: value for key, value in _TABLE.items() if len(key) == 1}
+_MULTI_TABLE = {key: value for key, value in _TABLE.items() if len(key) > 1}
+_MULTI_MAX = max((len(key) for key in _MULTI_TABLE), default=1)
+_MULTI_FIRST = frozenset(key[0] for key in _MULTI_TABLE)
+_SCAN_SPECIAL = frozenset({_BULLET, _ELLIPSIS, "i"}) | _MULTI_FIRST
+_FAST_SINGLE = {
+    key: value for key, value in _SINGLE_TABLE.items() if key not in _SCAN_SPECIAL
+}
 
 
 def _scan(text: str) -> list[str]:
     """Map key codes to Unicode pieces, longest table key first,
     resolving the context-sensitive bullet/ellipsis slots."""
     pieces: list[str] = []
+    append = pieces.append
+    length = len(text)
     index = 0
-    while index < len(text):
+    fast_get = _FAST_SINGLE.get
+    single_get = _SINGLE_TABLE.get
+    multi_get = _MULTI_TABLE.get
+    table_get = _TABLE.get
+    multi_first = _MULTI_FIRST
+    multi_max = _MULTI_MAX
+    special = _SCAN_SPECIAL
+    while index < length:
         char = text[index]
-        if char == _BULLET:
-            following = text[index + 1] if index + 1 < len(text) else ""
-            next_piece = _TABLE.get(following, following)
-            # Guard the empty string: "" in "কখগঘম" is True, so a
-            # trailing bullet would wrongly read as ঙ্.  With no
-            # following unit it takes the fallback ৈ reading
-            # (the strict syllable parser rejects it as an orphan
-            # pre-base sign; convert_text is lenient).
-            if next_piece[:1] and next_piece[:1] in "কখগঘম":
-                pieces.append("ঙ্")
-            else:
-                pieces.append("ৈ")
+        mapped = fast_get(char)
+        if mapped is not None:
+            append(mapped)
             index += 1
-        elif char == _ELLIPSIS:
-            previous = pieces[-1] if pieces else ""
-            pieces.append("ক্র" if previous.endswith("্") else "ৃ")
-            index += 1
-        elif char == "i" and text[index + 1:index + 2] == "\u00a8":
-            # র letter + য-ফলা is র‍্য (র + ZWJ + ্য), as in র‍্যাব;
-            # reph + য-ফলা (©¨, ধৈর্য্য) is plain র্য and unaffected.
-            pieces.append("র\u200d")
-            index += 1
-        else:
-            for width in range(min(_MAX_KEY, len(text) - index), 0, -1):
-                key = text[index:index + width]
-                if key in _TABLE:
-                    pieces.append(_TABLE[key])
-                    index += width
-                    break
-            else:
-                pieces.append(char)
+            continue
+        if char in special:
+            if char == _BULLET:
+                following = text[index + 1] if index + 1 < length else ""
+                next_piece = table_get(following, following)
+                # Guard the empty string: "" in "কখগঘম" is True, so a
+                # trailing bullet would wrongly read as ঙ্.  With no
+                # following unit it takes the fallback ৈ reading
+                # (the strict syllable parser rejects it as an orphan
+                # pre-base sign; convert_text is lenient).
+                first = next_piece[:1]
+                append("ঙ্" if first and first in "কখগঘম" else "ৈ")
                 index += 1
+                continue
+            if char == _ELLIPSIS:
+                append("ক্র" if pieces and pieces[-1].endswith("্") else "ৃ")
+                index += 1
+                continue
+            if char == "i" and index + 1 < length and text[index + 1] == "\u00a8":
+                # র letter + য-ফলা is র‍্য (র + ZWJ + ্য), as in র‍্যাব;
+                # reph + য-ফলা (©¨, ধৈর্য্য) is plain র্য and unaffected.
+                append("র\u200d")
+                index += 1
+                continue
+            if char in multi_first and index + 1 < length:
+                if multi_max == 2:
+                    mapped = multi_get(text[index:index + 2])
+                    if mapped is not None:
+                        append(mapped)
+                        index += 2
+                        continue
+                else:
+                    mapped = None
+                    for width in range(min(multi_max, length - index), 1, -1):
+                        mapped = multi_get(text[index:index + width])
+                        if mapped is not None:
+                            append(mapped)
+                            index += width
+                            break
+                    if mapped is not None:
+                        continue
+            mapped = single_get(char)
+            append(mapped if mapped is not None else char)
+        else:
+            append(char)
+        index += 1
     return pieces
 
 
@@ -288,47 +342,62 @@ def _cluster_end(pieces: list[str], start: int, pre: str = "") -> int:
 
 def _reorder(pieces: list[str]) -> list[str]:
     """Move pre-base vowel signs and reph into logical Unicode order."""
-    out: list[str] = []
+    if _REORDER_TRIGGER_VALUES.isdisjoint(pieces):
+        return pieces
     index = 0
-    while index < len(pieces):
+    length = len(pieces)
+    pre_base = _PRE_BASE
+    consonants = _CONSONANT_SET
+    phala = _PHALA
+    reph = _REPH
+    while index < length:
         piece = pieces[index]
-        if piece in _PRE_BASE and index + 1 < len(pieces) \
-                and (pieces[index + 1] in _CONSONANT_SET
-                     or pieces[index + 1].endswith("্")
-                     or pieces[index + 1] in ("ক্র", "দ্ব", _REPH)):
-            end = _cluster_end(pieces, index + 1, pre=piece)
-            cluster = pieces[index + 1:end]
-            if _REPH in cluster:
-                cluster = [p for p in cluster if p != _REPH]
-                out.append("র্")
-            sign = piece
-            if piece == "ে" and cluster and cluster[-1] in ("া", "ৗ"):
-                sign = "ো" if cluster[-1] == "া" else "ৌ"
-                cluster = cluster[:-1]
-            out.extend(cluster)
-            out.append(sign)
-            index = end
-        elif piece == _REPH:
+        if piece in pre_base and index + 1 < length:
+            next_piece = pieces[index + 1]
+            if (next_piece in consonants or next_piece.endswith("্")
+                    or next_piece in ("ক্র", "দ্ব", reph)):
+                end = _cluster_end(pieces, index + 1, pre=piece)
+                cluster = pieces[index + 1:end]
+                reph_present = reph in cluster
+                if reph_present:
+                    cluster = [p for p in cluster if p != reph]
+                sign = piece
+                if piece == "ে" and cluster and cluster[-1] in ("া", "ৗ"):
+                    sign = "ো" if cluster[-1] == "া" else "ৌ"
+                    cluster = cluster[:-1]
+                if reph_present:
+                    replacement = ["র্", *cluster, sign]
+                else:
+                    replacement = [*cluster, sign]
+                pieces[index:end] = replacement
+                index += len(replacement)
+                length = len(pieces)
+                continue
+        elif piece == reph:
             # Reph belongs in front of the cluster already emitted,
             # after any vowel sign that cluster carries: it is typed
             # after that cluster (সর্বত্র me©Î), after its post sign
             # (ভর্তা fZv©, ধর্মীয় agx©q, সর্বোচ্চ m‡ev©”P), or before
             # a phala continuation of it (ধৈর্য্য ˆah©¨).
-            if not out or out[-1] in _INDEPENDENT_VOWELS.values() \
-                    or out[-1] in ("আ", " ", "\t", "\n"):
+            if index == 0 or pieces[index - 1] in _INDEPENDENT_VALUES \
+                    or pieces[index - 1] in ("আ", " ", "\t", "\n"):
                 # No preceding cluster (unattested in samples):
                 # lenient prefix reading, র্ before what follows.
-                out.append("র্")
+                pieces[index] = "র্"
                 index += 1
                 continue
             sign = ""
-            if out and out[-1] in _PRE_BASE | {"া", "ী", "ু", "ূ", "ৃ"}:
-                sign = out.pop()
+            pos = index
+            if pieces[pos - 1] in _REORDER_SIGNS:
+                sign = pieces[pos - 1]
+                del pieces[pos - 1]
+                pos -= 1
+                length -= 1
             # Walk back over the final cluster: phala signs, then a
             # consonant, then any half-form + consonant pairs before it.
-            start = len(out)
-            while start > 0 and out[start - 1] in _PHALA \
-                    and out[start - 1].startswith("্"):
+            start = pos
+            while start > 0 and pieces[start - 1] in phala \
+                    and pieces[start - 1].startswith("্"):
                 start -= 1
             if start > 0:
                 start -= 1
@@ -337,23 +406,23 @@ def _reorder(pieces: list[str]) -> list[str]:
             # half-form piece (ন্) before the final consonant may
             # belong to the previous syllable (AšK© = অ|ন্র্ক,
             # not র্অন্ক), so the walk-back must not cross it.
-            while start >= 2 and out[start - 1] == "্":
+            while start >= 2 and pieces[start - 1] == "্":
                 start -= 2
-            cluster = out[start:]
-            del out[start:]
-            index += 1
-            while index < len(pieces) and pieces[index] in _PHALA \
-                    and pieces[index].startswith("্"):
-                cluster.append(pieces[index])
-                index += 1
-            out.append("র্")
-            out.extend(cluster)
+            cluster = pieces[start:pos]
+            after = pos + 1
+            while after < length and pieces[after] in phala \
+                    and pieces[after].startswith("্"):
+                after += 1
+            trailing = pieces[pos + 1:after]
+            replacement = ["র্", *cluster, *trailing]
             if sign:
-                out.append(sign)
-        else:
-            out.append(piece)
-            index += 1
-    return out
+                replacement.append(sign)
+            pieces[start:after] = replacement
+            index = start + len(replacement)
+            length = len(pieces)
+            continue
+        index += 1
+    return pieces
 
 
 def _merge_pieces(pieces: list[str]) -> list[str]:
@@ -371,18 +440,40 @@ def _merge_pieces(pieces: list[str]) -> list[str]:
     piece ending in hasanta followed by a phala piece starting
     with hasanta would emit the hasanta twice.
     """
+    if _MERGE_TRIGGER_VALUES.isdisjoint(pieces):
+        return pieces
     out: list[str] = []
+    append = out.append
+    after_e = _SIGN_AFTER_E
+    vowel_merges = _VOWEL_SIGN_MERGES
+    hasanta_endings = _HASANTA_ENDINGS
+    prev = ""
+    prev_hasanta = False
     for piece in pieces:
-        if out and out[-1].endswith("্") and piece.startswith("্"):
-            piece = piece[1:]
-            if not piece:
-                continue
-        if out and out[-1] + piece in _SIGN_MERGES:
-            out[-1] = _SIGN_MERGES[out[-1] + piece]
-        elif out and out[-1] + piece in _VOWEL_MERGES:
-            out[-1] = _VOWEL_MERGES[out[-1] + piece]
-        else:
-            out.append(piece)
+        if prev:
+            if prev_hasanta and piece.startswith("্"):
+                piece = piece[1:]
+                if not piece:
+                    continue
+            if prev == "ে":
+                merged = after_e.get(piece)
+                if merged is not None:
+                    out[-1] = merged
+                    prev = merged
+                    prev_hasanta = False
+                    continue
+            elif prev == "অ":
+                merged = vowel_merges.get(piece)
+                if merged is not None:
+                    out[-1] = merged
+                    prev = merged
+                    prev_hasanta = False
+                    continue
+        append(piece)
+        prev = piece
+        prev_hasanta = piece in hasanta_endings
+    if "ঁ" not in out:
+        return out
     # ে + ঁ + া/ৗ is োঁ/ৌঁ (‡KuŠ = কৌঁ).
     index = 0
     while index + 2 < len(out):
@@ -442,18 +533,33 @@ def convert_text(text: str, *, keep_latin=()) -> str:
     """
     if not text:
         return ""
-    from ._markers import protect_marked, restore_marked
-    text, marked, _problems = protect_marked(text)
+    marked: dict[str, str] = {}
+    if "⟦" in text or "⟧" in text:
+        from ._markers import protect_marked
+
+        text, marked, _problems = protect_marked(text)
     protected: dict[str, str] = {}
-    for number, word in enumerate(sorted(set(keep_latin) | set(_keep_latin_ctx.get()), key=len, reverse=True)):
-        if word:
-            token = "\ue100" + chr(0xE200 + number) + "\ue101"
+    context_words = _keep_latin_ctx.get()
+    if keep_latin or context_words:
+        words = set(keep_latin)
+        words.update(context_words)
+        for number, word in enumerate(
+            sorted((word for word in words if word), key=len, reverse=True)
+        ):
             if word in text:
+                token = "\ue100" + chr(0xE200 + number) + "\ue101"
                 protected[token] = word
                 text = text.replace(word, token)
     pieces = _merge_pieces(_reorder(_scan(text)))
     result = "".join(pieces)
-    for token, word in protected.items():
-        result = result.replace(token, word)
-    result = restore_marked(result, marked)
-    return unicodedata.normalize("NFC", result)
+    del pieces
+    if protected:
+        for token, word in protected.items():
+            result = result.replace(token, word)
+    if marked:
+        from ._markers import restore_marked
+
+        result = restore_marked(result, marked)
+    if not result.isascii():
+        result = unicodedata.normalize("NFC", result)
+    return result

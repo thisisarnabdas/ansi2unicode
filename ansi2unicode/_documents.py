@@ -407,41 +407,64 @@ _ZERO_WIDTH = {f"{_W}proofErr", f"{_W}bookmarkStart", f"{_W}bookmarkEnd",
                f"{_W}permStart", f"{_W}permEnd"}
 
 
+def _xml_equal(first, second):
+    """Compare two small XML subtrees without serializing them."""
+    if first is None or second is None:
+        return first is second
+    stack = [(first, second)]
+    while stack:
+        left, right = stack.pop()
+        if (
+            left.tag != right.tag
+            or left.attrib != right.attrib
+            or (left.text or "") != (right.text or "")
+            or (left.tail or "") != (right.tail or "")
+            or len(left) != len(right)
+        ):
+            return False
+        if len(left):
+            stack.extend(zip(left, right))
+    return True
+
+
 def _merge_runs(root):
     """Merge adjacent runs with identical formatting holding only text,
     so a word split by spell-check marks converts as one word. Word
     puts a proofErr element between such runs; those marks (and other
     zero-width markers between merged runs) are dropped."""
+    tag_r = f"{_W}r"
+    tag_rpr = f"{_W}rPr"
+    tag_t = f"{_W}t"
+    tag_text = (tag_rpr, tag_t)
+    zero_width = _ZERO_WIDTH
     for parent in list(root.iter()):
-        index = 0
+        if len(parent) < 2:
+            continue
         children = list(parent)
+        index = 0
         while index < len(children) - 1:
             a = children[index]
-            if a.tag != f"{_W}r" or not all(
-                    c.tag in (f"{_W}rPr", f"{_W}t") for c in a):
+            if a.tag != tag_r or any(c.tag not in tag_text for c in a):
                 index += 1
                 continue
             # Next run sibling, allowing zero-width markers between.
             nxt = index + 1
-            while nxt < len(children) and children[nxt].tag in _ZERO_WIDTH:
+            while nxt < len(children) and children[nxt].tag in zero_width:
                 nxt += 1
             if nxt >= len(children):
                 break
             b = children[nxt]
-            if b.tag != f"{_W}r" or not all(
-                    c.tag in (f"{_W}rPr", f"{_W}t") for c in b):
+            if b.tag != tag_r or any(c.tag not in tag_text for c in b):
                 index += 1
                 continue
-            a_pr = ET.tostring(a.find(f"{_W}rPr")) \
-                if a.find(f"{_W}rPr") is not None else b""
-            b_pr = ET.tostring(b.find(f"{_W}rPr")) \
-                if b.find(f"{_W}rPr") is not None else b""
-            a_t, b_t = a.find(f"{_W}t"), b.find(f"{_W}t")
-            if a_pr == b_pr and a_t is not None and b_t is not None:
+            a_pr, b_pr = a.find(tag_rpr), b.find(tag_rpr)
+            a_t, b_t = a.find(tag_t), b.find(tag_t)
+            if a_t is not None and b_t is not None and _xml_equal(a_pr, b_pr):
                 a_t.text = (a_t.text or "") + (b_t.text or "")
-                for child in children[index + 1:nxt + 1]:
+                removed = children[index + 1:nxt + 1]
+                del children[index + 1:nxt + 1]
+                for child in removed:
                     parent.remove(child)
-                children = list(parent)
                 continue
             index += 1
 
