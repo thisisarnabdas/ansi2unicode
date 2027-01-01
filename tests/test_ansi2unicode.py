@@ -188,6 +188,7 @@ class Ansi2UnicodeTests(unittest.TestCase):
             [sys.executable, "-m", "ansi2unicode"],
             input="wbwØ©avq\n",
             text=True,
+            encoding="utf-8",
             capture_output=True,
             check=False,
         )

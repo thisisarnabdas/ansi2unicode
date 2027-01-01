@@ -124,6 +124,13 @@ def _parse(argv):
 
 
 def main(argv=None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8")
+            except (OSError, ValueError):
+                pass
     parsed = _parse(list(sys.argv[1:] if argv is None else argv))
     if parsed is None:
         return 0
